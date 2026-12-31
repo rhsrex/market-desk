@@ -41,8 +41,19 @@ def observation(symbol, kind, currency, window):
     url = "https://query1.finance.yahoo.com/v8/finance/chart/" + quote(symbol, safe="")
     result = json.loads(read(url + "?range=" + window + "&interval=5m"))["chart"]["result"][0]
     fields = result["meta"]
-    if (fields["symbol"], fields["instrumentType"], fields["currency"]) != (symbol, kind, currency):
+    if (fields["symbol"], fields["instrumentType"]) != (symbol, kind):
         raise ValueError("Instrument mismatch")
+    # Some regional endpoints leave the currency blank for this point index.
+    unit = fields.get("currency")
+    if unit != currency:
+        verified_points = (
+            symbol == "^KS200" and kind == "INDEX" and unit in ("", None)
+            and fields.get("exchangeName") == "KSC"
+            and fields.get("exchangeTimezoneName") == "Asia/Seoul"
+            and "KOSPI 200 Index" in (fields.get("shortName"), fields.get("longName"))
+        )
+        if not verified_points:
+            raise ValueError("Unverified unit")
     price = fields["regularMarketPrice"]
     if type(price) not in (int, float) or not math.isfinite(price) or (currency == "KRW" and price <= 0):
         raise ValueError("Invalid price")
