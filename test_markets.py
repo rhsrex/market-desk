@@ -37,6 +37,23 @@ class MarketTests(unittest.TestCase):
             self.assertEqual(quote["time"], datetime.fromtimestamp(stamp, timezone.utc).isoformat())
             self.assertIn("range=5d", read.call_args.args[0])
 
+    def test_missing_unit_requires_exact_kospi200_identity(self):
+        meta = {"symbol": "^KS200", "instrumentType": "INDEX", "currency": "", "exchangeName": "KSC",
+                "shortName": "KOSPI 200 Index", "exchangeTimezoneName": "Asia/Seoul",
+                "regularMarketTime": int(datetime.now(timezone.utc).timestamp()), "regularMarketPrice": 430}
+        def check(fields, key="kospi200"):
+            response = json.dumps({"chart": {"result": [{"meta": fields}]}})
+            with patch.object(markets, "read", return_value=response):
+                return markets.market(*markets.QUOTES[key])
+        self.assertEqual(check(meta)["value"], 430)
+        self.assertEqual(check(dict(meta, currency=None))["value"], 430)
+        for change in [{"currency": "USD"}, {"exchangeName": "NMS"}, {"shortName": "KOSPI"},
+                       {"symbol": "^KS11"}, {"instrumentType": "EQUITY"}, {"exchangeTimezoneName": "UTC"}]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check({**meta, **change})
+        with self.assertRaises(ValueError):
+            check(dict(meta, symbol="^TNX"), "us10y")
+
     def test_news(self):
         stamp = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
         def xml(url):
