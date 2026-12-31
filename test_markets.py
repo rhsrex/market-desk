@@ -27,6 +27,16 @@ class MarketTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 markets.market(*markets.QUOTES["usdkrw"])
 
+    def test_retry_uses_same_observation_even_for_a_longer_window(self):
+        stamp = int(datetime.now(timezone.utc).timestamp()) - 86400
+        meta = {"symbol": "^KS200", "instrumentType": "INDEX", "currency": "KRW",
+                "regularMarketTime": stamp, "regularMarketPrice": 430}
+        response = json.dumps({"chart": {"result": [{"meta": meta}]}})
+        with patch.object(markets, "read", side_effect=[TimeoutError, response]) as read:
+            quote = markets.market(*markets.QUOTES["kospi200"])
+            self.assertEqual(quote["time"], datetime.fromtimestamp(stamp, timezone.utc).isoformat())
+            self.assertIn("range=5d", read.call_args.args[0])
+
     def test_news(self):
         stamp = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
         def xml(url):
