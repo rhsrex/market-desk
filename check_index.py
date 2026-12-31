@@ -19,6 +19,8 @@ for host, params in [
             "valid": type(price) in (int, float) and m.math.isfinite(price) and price > 0,
             "recent": age <= 10*86400, "past": age >= -120,
         }
+        print("KS200", host, params, "unit", "USD" if meta.get("currency")=="USD" else "KRW" if meta.get("currency")=="KRW" else "empty" if not meta.get("currency") else "other",
+              "exchange", meta.get("exchangeName")=="KSC", "name", any(meta.get(k)=="KOSPI 200 Index" for k in ["shortName","longName"]))
         print("KS200", host, params, "failed", ",".join(k for k, v in status.items() if not v) or "none")
     except Exception as exc:
         print("KS200", host, params, "unavailable", type(exc).__name__)
