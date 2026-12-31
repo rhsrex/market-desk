@@ -1,0 +1,69 @@
+name: 장중 시세와 뉴스
+on:
+  schedule:
+    # Avoid the busy top of the hour. Include one observation after the regular close.
+    - cron: '1-56/5 9-14 * * 1-5'
+      timezone: Asia/Seoul
+    - cron: '1-31/5 15 * * 1-5'
+      timezone: Asia/Seoul
+    - cron: '31-56/5 9 * * 1-5'
+      timezone: America/New_York
+    - cron: '1-56/5 10-15 * * 1-5'
+      timezone: America/New_York
+    - cron: '1 16 * * 1-5'
+      timezone: America/New_York
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest -v
+      - run: node --check pack.mjs
+      - name: 공개키와 게시 형식 검사
+        run: |
+          echo '{"version":1,"checked":"test","prices":{},"news":{"KR":[],"US":[]}}' | node pack.mjs "$RUNNER_TEMP/sample.bin"
+          test -s "$RUNNER_TEMP/sample.bin"
+  refresh:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'rhsrex/market-desk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency:
+      group: intraday-publication
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: 공개 시세와 뉴스 수집 및 암호화
+        shell: bash
+        run: |
+          set -euo pipefail
+          opts=()
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then opts+=(--scheduled); fi
+          python3 -B markets.py "${opts[@]}" | node pack.mjs "$RUNNER_TEMP/quotes.bin"
+      - name: 별도 데이터 브랜치에 암호문만 저장
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/quotes.bin" || exit 0
+          endpoint="repos/$GITHUB_REPOSITORY/contents"
+          old=$(gh api "$endpoint?ref=intraday" --jq '.[] | select(.name=="quotes.bin") | .sha')
+          args=()
+          if [[ -n "$old" ]]; then args+=(-f "sha=$old"); fi
+          gh api --silent -X PUT "$endpoint/quotes.bin" -f branch=intraday \
+            -f message="Publish encrypted market data" -f "content=$(base64 -w 0 "$RUNNER_TEMP/quotes.bin")" "${args[@]}"
