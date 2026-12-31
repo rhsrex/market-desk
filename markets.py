@@ -37,9 +37,9 @@ def read(url):
         return response.read(1_500_000)
 
 
-def market(symbol, kind, currency):
+def observation(symbol, kind, currency, window):
     url = "https://query1.finance.yahoo.com/v8/finance/chart/" + quote(symbol, safe="")
-    result = json.loads(read(url + "?interval=5m&range=1d"))["chart"]["result"][0]
+    result = json.loads(read(url + "?range=" + window + "&interval=5m"))["chart"]["result"][0]
     fields = result["meta"]
     if (fields["symbol"], fields["instrumentType"], fields["currency"]) != (symbol, kind, currency):
         raise ValueError("Instrument mismatch")
@@ -51,6 +51,14 @@ def market(symbol, kind, currency):
     if not -timedelta(minutes=2) <= age <= timedelta(days=10):
         raise ValueError("Invalid observation time")
     return {"symbol": symbol, "value": price, "time": at.isoformat()}
+
+
+def market(symbol, kind, currency):
+    # Same instrument and observation field even when a one-day chart is unavailable.
+    try:
+        return observation(symbol, kind, currency, "1d")
+    except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError):
+        return observation(symbol, kind, currency, "5d")
 
 
 def articles(query):
@@ -81,7 +89,8 @@ def gather():
         for key, job in prices_pending.items():
             try:
                 prices[key] = job.result()
-            except Exception:
+            except Exception as exc:
+                print("Unavailable", key, type(exc).__name__, getattr(exc, "code", ""), file=sys.stderr)
                 issues.append(key)
         for region, jobs in batches.items():
             unique = {}
