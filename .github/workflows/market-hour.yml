@@ -1,0 +1,89 @@
+name: 장중 게시 시간표
+on:
+  workflow_call:
+    inputs:
+      phase:
+        type: string
+        required: true
+    outputs:
+      more:
+        value: ${{ jobs.plan.outputs.more }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main' && github.repository == 'rhsrex/market-desk' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      slots: ${{ steps.window.outputs.slots }}
+      more: ${{ steps.window.outputs.more }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 진행 중인 장중 작업 확인
+        if: inputs.phase == 'first'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/workflows/intraday.yml/runs?branch=main&per_page=50" > "$RUNNER_TEMP/runs.json"
+      - name: 이번 한 시간의 게시 시각 계산
+        id: window
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          if [[ "$PHASE" == first ]]; then
+            python3 -B timetable.py first < "$RUNNER_TEMP/runs.json" >> "$GITHUB_OUTPUT"
+          else
+            python3 -B timetable.py next >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: plan
+    if: needs.plan.outputs.slots != '[]'
+    name: 시세와 뉴스 (+${{ matrix.minutes }}분)
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.slots) }}
+    environment:
+      name: ${{ matrix.timer }}
+      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 만료된 게시 시각 건너뛰기
+        id: clock
+        run: python3 -B timetable.py slot "${{ matrix.due }}" >> "$GITHUB_OUTPUT"
+      - name: 공개 시세와 뉴스 수집 및 암호화
+        if: steps.clock.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          opts=(--scheduled)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "${{ matrix.minutes }}" == 0 ]]; then opts=(); fi
+          python3 -B markets.py "${opts[@]}" | node pack.mjs "$RUNNER_TEMP/quotes.bin"
+      - name: 별도 데이터 브랜치에 암호문만 저장
+        if: steps.clock.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/quotes.bin" || exit 0
+          endpoint="repos/$GITHUB_REPOSITORY/contents"
+          old=$(gh api "$endpoint?ref=intraday" --jq '.[] | select(.name=="quotes.bin") | .sha')
+          args=()
+          if [[ -n "$old" ]]; then args+=(-f "sha=$old"); fi
+          gh api --silent -X PUT "$endpoint/quotes.bin" -f branch=intraday \
+            -f message="Publish encrypted market data" -f "content=$(base64 -w 0 "$RUNNER_TEMP/quotes.bin")" "${args[@]}"
